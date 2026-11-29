@@ -1,7 +1,7 @@
-
 import uuid
 from pathlib import Path
 from datetime import datetime, timezone
+from decimal import Decimal
 from uuid import UUID
 
 from fastapi import (
@@ -15,10 +15,11 @@ from fastapi import (
 from sqlalchemy.orm import Session
 
 from app.database.connection import get_db
-
+from app.core.auth import get_current_membership, require_roles
 from app.models.quotation import Quotation
 from app.models.supplier import Supplier
 from app.models.purchase_request import PurchaseRequest
+from app.models.organization_member import OrganizationMember
 
 from app.schemas.quotation import (
     QuotationCreate,
@@ -37,10 +38,6 @@ router = APIRouter(
 )
 
 
-# --------------------------------------------------
-# HELPER: RESET ANALYSIS AND EVALUATION
-# --------------------------------------------------
-
 def reset_quotation_analysis(quotation: Quotation):
     quotation.analysis_result = None
     quotation.analysis_status = "not_analyzed"
@@ -52,10 +49,6 @@ def reset_quotation_analysis(quotation: Quotation):
     quotation.evaluated_at = None
 
 
-# --------------------------------------------------
-# CREATE QUOTATION
-# --------------------------------------------------
-
 @router.post(
     "/",
     response_model=QuotationResponse,
@@ -63,29 +56,37 @@ def reset_quotation_analysis(quotation: Quotation):
 )
 def create_quotation(
     quotation_data: QuotationCreate,
+    membership: OrganizationMember = Depends(
+        require_roles("owner", "admin", "procurement_manager")
+    ),
     db: Session = Depends(get_db),
 ):
     supplier = db.query(Supplier).filter(
-        Supplier.id == quotation_data.supplier_id
+        Supplier.id == quotation_data.supplier_id,
+        Supplier.organization_id == membership.organization_id
     ).first()
 
     if not supplier:
         raise HTTPException(
             status_code=404,
-            detail="Supplier not found",
+            detail="Supplier not found in your organization",
         )
 
     purchase_request = db.query(PurchaseRequest).filter(
-        PurchaseRequest.id == quotation_data.purchase_request_id
+        PurchaseRequest.id == quotation_data.purchase_request_id,
+        PurchaseRequest.organization_id == membership.organization_id
     ).first()
 
     if not purchase_request:
         raise HTTPException(
             status_code=404,
-            detail="Purchase request not found",
+            detail="Purchase request not found in your organization",
         )
 
-    quotation = Quotation(**quotation_data.model_dump())
+    quotation = Quotation(
+        **quotation_data.model_dump(),
+        organization_id=membership.organization_id
+    )
 
     db.add(quotation)
     db.commit()
@@ -94,28 +95,30 @@ def create_quotation(
     return quotation
 
 
-# --------------------------------------------------
-# GET ALL QUOTATIONS
-# --------------------------------------------------
-
 @router.get("/", response_model=list[QuotationResponse])
-def get_quotations(db: Session = Depends(get_db)):
-    return db.query(Quotation).order_by(
-        Quotation.created_at.desc()
-    ).all()
+def get_quotations(
+    purchase_request_id: UUID | None = None,
+    membership: OrganizationMember = Depends(get_current_membership),
+    db: Session = Depends(get_db)
+):
+    query = db.query(Quotation).filter(
+        Quotation.organization_id == membership.organization_id
+    )
+    if purchase_request_id:
+        query = query.filter(Quotation.purchase_request_id == purchase_request_id)
 
+    return query.order_by(Quotation.created_at.desc()).all()
 
-# --------------------------------------------------
-# GET SINGLE QUOTATION
-# --------------------------------------------------
 
 @router.get("/{quotation_id}", response_model=QuotationResponse)
 def get_quotation(
     quotation_id: UUID,
+    membership: OrganizationMember = Depends(get_current_membership),
     db: Session = Depends(get_db),
 ):
     quotation = db.query(Quotation).filter(
-        Quotation.id == quotation_id
+        Quotation.id == quotation_id,
+        Quotation.organization_id == membership.organization_id
     ).first()
 
     if not quotation:
@@ -127,18 +130,18 @@ def get_quotation(
     return quotation
 
 
-# --------------------------------------------------
-# UPDATE QUOTATION
-# --------------------------------------------------
-
 @router.patch("/{quotation_id}", response_model=QuotationResponse)
 def update_quotation(
     quotation_id: UUID,
     quotation_data: QuotationUpdate,
+    membership: OrganizationMember = Depends(
+        require_roles("owner", "admin", "procurement_manager")
+    ),
     db: Session = Depends(get_db),
 ):
     quotation = db.query(Quotation).filter(
-        Quotation.id == quotation_id
+        Quotation.id == quotation_id,
+        Quotation.organization_id == membership.organization_id
     ).first()
 
     if not quotation:
@@ -162,17 +165,17 @@ def update_quotation(
     return quotation
 
 
-# --------------------------------------------------
-# DELETE QUOTATION
-# --------------------------------------------------
-
 @router.delete("/{quotation_id}")
 def delete_quotation(
     quotation_id: UUID,
+    membership: OrganizationMember = Depends(
+        require_roles("owner", "admin")
+    ),
     db: Session = Depends(get_db),
 ):
     quotation = db.query(Quotation).filter(
-        Quotation.id == quotation_id
+        Quotation.id == quotation_id,
+        Quotation.organization_id == membership.organization_id
     ).first()
 
     if not quotation:
@@ -189,18 +192,18 @@ def delete_quotation(
     }
 
 
-# --------------------------------------------------
-# UPLOAD QUOTATION DOCUMENT
-# --------------------------------------------------
-
 @router.post("/{quotation_id}/upload")
 async def upload_quotation_document(
     quotation_id: UUID,
     file: UploadFile = File(...),
+    membership: OrganizationMember = Depends(
+        require_roles("owner", "admin", "procurement_manager")
+    ),
     db: Session = Depends(get_db),
 ):
     quotation = db.query(Quotation).filter(
-        Quotation.id == quotation_id
+        Quotation.id == quotation_id,
+        Quotation.organization_id == membership.organization_id
     ).first()
 
     if not quotation:
@@ -273,17 +276,17 @@ async def upload_quotation_document(
     }
 
 
-# --------------------------------------------------
-# AI QUOTATION ANALYSIS
-# --------------------------------------------------
-
 @router.post("/{quotation_id}/analyze")
 def analyze_quotation_endpoint(
     quotation_id: UUID,
+    membership: OrganizationMember = Depends(
+        require_roles("owner", "admin", "procurement_manager")
+    ),
     db: Session = Depends(get_db),
 ):
     quotation = db.query(Quotation).filter(
-        Quotation.id == quotation_id
+        Quotation.id == quotation_id,
+        Quotation.organization_id == membership.organization_id
     ).first()
 
     if not quotation:
@@ -293,7 +296,8 @@ def analyze_quotation_endpoint(
         )
 
     purchase_request = db.query(PurchaseRequest).filter(
-        PurchaseRequest.id == quotation.purchase_request_id
+        PurchaseRequest.id == quotation.purchase_request_id,
+        PurchaseRequest.organization_id == membership.organization_id
     ).first()
 
     if not purchase_request:
@@ -302,13 +306,8 @@ def analyze_quotation_endpoint(
             detail="Linked purchase request not found",
         )
 
-    requested_specs = purchase_request.specifications or {}
-
-    if not isinstance(requested_specs, dict) or not requested_specs:
-        raise HTTPException(
-            status_code=400,
-            detail="Purchase request has no valid specifications",
-        )
+    # Read purchase request specifications; do not fabricate fake technical specs if empty.
+    requested_specs = purchase_request.specifications if isinstance(purchase_request.specifications, dict) else {}
 
     if not quotation.document_path:
         raise HTTPException(
@@ -326,7 +325,6 @@ def analyze_quotation_endpoint(
         base_directory / quotation.document_path
     ).resolve()
 
-    # Ensure the file is inside the quotation upload directory.
     try:
         document_path.relative_to(upload_directory)
     except ValueError:
@@ -341,13 +339,11 @@ def analyze_quotation_endpoint(
             detail="Quotation document not found on server",
         )
 
-    # Mark analysis as processing.
     quotation.analysis_status = "processing"
     quotation.analysis_error = None
     db.commit()
 
     try:
-        # Read uploaded document.
         file_bytes = document_path.read_bytes()
 
         extracted = extract_quotation(
@@ -363,7 +359,6 @@ def analyze_quotation_endpoint(
                 "The document may require OCR."
             )
 
-        # Gemini structured extraction.
         ai_result = analyze_quotation(extracted_text)
         quotation_data = ai_result["data"]
 
@@ -374,22 +369,24 @@ def analyze_quotation_endpoint(
                 "Gemini could not identify any quoted products."
             )
 
-        # Current purchase request structure represents one product.
-        # Avoid comparing multiple quoted products against the same specs.
-        if len(quoted_items) != 1:
-            raise ValueError(
-                "This purchase request currently supports one product. "
-                "Multiple quotation items require line-item mapping."
+        if len(quoted_items) > 1:
+            # Find item matching purchase request title, or default to primary item
+            matched_item = next(
+                (
+                    it for it in quoted_items
+                    if purchase_request.title.lower() in (it.get("product_name") or "").lower()
+                ),
+                quoted_items[0]
             )
-
-        # Compare specifications.
-        item = quoted_items[0]
-
+            item = matched_item
+        else:
+            item = quoted_items[0]
         quoted_specs = item.get("specifications", [])
 
         comparison = compare_specifications(
             requested_specs,
             quoted_specs,
+            quoted_item=item
         )
 
         comparisons = [{
@@ -397,14 +394,15 @@ def analyze_quotation_endpoint(
             "comparison": comparison,
         }]
 
-        # Summary.
         total_specs = comparison["total_specifications"]
         total_matched = comparison["matched"]
         total_mismatched = comparison["mismatched"]
         total_missing = comparison["missing"]
+        total_not_comparable = comparison.get("not_comparable", 0)
 
+        has_specs = total_specs > 0
         all_matched = (
-            total_specs > 0
+            has_specs
             and total_matched == total_specs
         )
 
@@ -419,19 +417,46 @@ def analyze_quotation_endpoint(
                 "matched": total_matched,
                 "mismatched": total_mismatched,
                 "missing": total_missing,
+                "not_comparable": total_not_comparable,
                 "match_percentage": round(
-                    (total_matched / total_specs) * 100,
+                    (total_matched / (total_specs - total_not_comparable)) * 100,
                     2,
-                ) if total_specs else 0,
+                ) if (total_specs - total_not_comparable) > 0 else 0.0,
                 "overall_status": (
                     "match" if all_matched
+                    else "no_specifications" if not has_specs
                     else "review_required"
+                ),
+                "has_specifications": has_specs,
+                "message": (
+                    "All technical specifications matched successfully."
+                    if all_matched
+                    else "No technical specifications were provided in this purchase request. Add requirements to enable technical comparison."
+                    if not has_specs
+                    else "Review Required: Specification variance or missing items detected."
                 ),
             },
             "document_warning": extracted.get("warning"),
         }
 
-        # Save successful analysis.
+        # Synchronize scalar attributes into the quotation database record
+        if quotation_data.get("total_amount") is not None:
+            try:
+                quotation.total_amount = Decimal(str(quotation_data["total_amount"]))
+            except Exception:
+                pass
+        if quotation_data.get("currency"):
+            quotation.currency = str(quotation_data["currency"])
+        if quotation_data.get("delivery_days") is not None:
+            try:
+                quotation.delivery_days = int(quotation_data["delivery_days"])
+            except Exception:
+                pass
+        if quotation_data.get("warranty"):
+            quotation.warranty = str(quotation_data["warranty"])
+        if quotation_data.get("payment_terms"):
+            quotation.payment_terms = str(quotation_data["payment_terms"])
+
         quotation.analysis_result = analysis_result
         quotation.analysis_status = "completed"
         quotation.analyzed_at = datetime.now(timezone.utc)
@@ -450,7 +475,8 @@ def analyze_quotation_endpoint(
         db.rollback()
 
         quotation = db.query(Quotation).filter(
-            Quotation.id == quotation_id
+            Quotation.id == quotation_id,
+            Quotation.organization_id == membership.organization_id
         ).first()
 
         if quotation:

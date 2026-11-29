@@ -38,6 +38,10 @@ class QuotationResponse(BaseModel):
     payment_terms: str | None = None
     document_path: str | None = None
     status: str | None = None
+    analysis_status: str | None = None
+    analysis_result: dict | None = None
+    analyzed_at: datetime | None = None
+    analysis_error: str | None = None
     created_at: datetime | None = None
 
     model_config = ConfigDict(from_attributes=True)

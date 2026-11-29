@@ -1,5 +1,5 @@
 
-from sqlalchemy import Column, String, Text, DateTime, text
+from sqlalchemy import Column, String, Text, DateTime, ForeignKey, text
 from sqlalchemy.dialects.postgresql import UUID
 from app.database.connection import Base
 
@@ -11,6 +11,12 @@ class Supplier(Base):
         UUID(as_uuid=True),
         primary_key=True,
         server_default=text("gen_random_uuid()")
+    )
+
+    organization_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False
     )
 
     name = Column(String(255), nullable=False)
@@ -30,3 +36,4 @@ class Supplier(Base):
         DateTime(timezone=True),
         server_default=text("NOW()")
     )
+

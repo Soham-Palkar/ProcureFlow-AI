@@ -6,6 +6,7 @@ from sqlalchemy import (
     Integer,
     Numeric,
     DateTime,
+    ForeignKey,
     text
 )
 from sqlalchemy.dialects.postgresql import UUID, JSONB
@@ -22,8 +23,14 @@ class Quotation(Base):
         server_default=text("gen_random_uuid()")
     )
 
-    supplier_id = Column(UUID(as_uuid=True), nullable=False)
-    purchase_request_id = Column(UUID(as_uuid=True), nullable=False)
+    organization_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False
+    )
+
+    supplier_id = Column(UUID(as_uuid=True), ForeignKey("suppliers.id", ondelete="CASCADE"), nullable=False)
+    purchase_request_id = Column(UUID(as_uuid=True), ForeignKey("purchase_requests.id", ondelete="CASCADE"), nullable=False)
 
     total_amount = Column(Numeric(12, 2), nullable=True)
     currency = Column(String(10), server_default=text("'INR'"))

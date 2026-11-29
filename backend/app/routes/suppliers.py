@@ -1,11 +1,12 @@
-
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.database.connection import get_db
+from app.core.auth import get_current_membership, require_roles
 from app.models.supplier import Supplier
+from app.models.organization_member import OrganizationMember
 from app.schemas.supplier import (
     SupplierCreate,
     SupplierUpdate,
@@ -25,9 +26,15 @@ router = APIRouter(
 )
 def create_supplier(
     supplier_data: SupplierCreate,
+    membership: OrganizationMember = Depends(
+        require_roles("owner", "admin", "procurement_manager")
+    ),
     db: Session = Depends(get_db)
 ):
-    supplier = Supplier(**supplier_data.model_dump())
+    supplier = Supplier(
+        **supplier_data.model_dump(),
+        organization_id=membership.organization_id
+    )
 
     db.add(supplier)
     db.commit()
@@ -37,8 +44,13 @@ def create_supplier(
 
 
 @router.get("/", response_model=list[SupplierResponse])
-def get_suppliers(db: Session = Depends(get_db)):
-    return db.query(Supplier).order_by(
+def get_suppliers(
+    membership: OrganizationMember = Depends(get_current_membership),
+    db: Session = Depends(get_db)
+):
+    return db.query(Supplier).filter(
+        Supplier.organization_id == membership.organization_id
+    ).order_by(
         Supplier.created_at.desc()
     ).all()
 
@@ -46,10 +58,12 @@ def get_suppliers(db: Session = Depends(get_db)):
 @router.get("/{supplier_id}", response_model=SupplierResponse)
 def get_supplier(
     supplier_id: UUID,
+    membership: OrganizationMember = Depends(get_current_membership),
     db: Session = Depends(get_db)
 ):
     supplier = db.query(Supplier).filter(
-        Supplier.id == supplier_id
+        Supplier.id == supplier_id,
+        Supplier.organization_id == membership.organization_id
     ).first()
 
     if not supplier:
@@ -65,10 +79,14 @@ def get_supplier(
 def update_supplier(
     supplier_id: UUID,
     supplier_data: SupplierUpdate,
+    membership: OrganizationMember = Depends(
+        require_roles("owner", "admin", "procurement_manager")
+    ),
     db: Session = Depends(get_db)
 ):
     supplier = db.query(Supplier).filter(
-        Supplier.id == supplier_id
+        Supplier.id == supplier_id,
+        Supplier.organization_id == membership.organization_id
     ).first()
 
     if not supplier:
@@ -91,10 +109,14 @@ def update_supplier(
 @router.delete("/{supplier_id}")
 def delete_supplier(
     supplier_id: UUID,
+    membership: OrganizationMember = Depends(
+        require_roles("owner", "admin")
+    ),
     db: Session = Depends(get_db)
 ):
     supplier = db.query(Supplier).filter(
-        Supplier.id == supplier_id
+        Supplier.id == supplier_id,
+        Supplier.organization_id == membership.organization_id
     ).first()
 
     if not supplier:

@@ -1,7 +1,7 @@
 
 from sqlalchemy import (
     Column, String, Text, Integer, Numeric,
-    Date, DateTime, text
+    Date, DateTime, ForeignKey, text
 )
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 
@@ -15,6 +15,12 @@ class PurchaseRequest(Base):
         UUID(as_uuid=True),
         primary_key=True,
         server_default=text("gen_random_uuid()")
+    )
+
+    organization_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False
     )
 
     title = Column(String(255), nullable=False)
