@@ -30,10 +30,116 @@ import {
   ApprovalRequest,
   PurchaseOrder,
   PurchaseRequest,
+  PurchaseRequestStatus,
   QuotationEvaluation,
   Supplier,
 } from './types/procurement';
 import { CheckCircle2, UploadCloud } from 'lucide-react';
+
+export function normalizePrStatus(rawStatus?: string | null): PurchaseRequestStatus {
+  if (!rawStatus) return 'Draft';
+  const clean = String(rawStatus).trim().toLowerCase().replace(/[_-]+/g, ' ');
+  switch (clean) {
+    case 'draft':
+      return 'Draft';
+    case 'submitted':
+      return 'Submitted';
+    case 'rfq in progress':
+    case 'rfq':
+    case 'in rfq':
+      return 'RFQ in Progress';
+    case 'evaluation':
+    case 'evaluating':
+      return 'Evaluation';
+    case 'pending approval':
+    case 'pending':
+    case 'approval pending':
+      return 'Pending Approval';
+    case 'approved':
+      return 'Approved';
+    case 'po created':
+    case 'po issued':
+    case 'ordered':
+      return 'PO Created';
+    case 'changes requested':
+    case 'revision requested':
+      return 'Changes Requested';
+    case 'rejected':
+      return 'Rejected';
+    default: {
+      const match = (
+        [
+          'Draft',
+          'Submitted',
+          'RFQ in Progress',
+          'Evaluation',
+          'Pending Approval',
+          'Approved',
+          'PO Created',
+          'Changes Requested',
+          'Rejected',
+        ] as PurchaseRequestStatus[]
+      ).find((s) => s.toLowerCase() === clean);
+      if (match) return match;
+      return (rawStatus.charAt(0).toUpperCase() + rawStatus.slice(1)) as PurchaseRequestStatus;
+    }
+  }
+}
+
+function mapApiSupplierToUi(s: any, idx: number): Supplier {
+  const initials = (s.name || '')
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((w: string) => w[0]?.toUpperCase() || '')
+    .join('');
+  const status = s.status || 'pending';
+  const isPending = status === 'pending';
+  const isUnderReview = status === 'under_review';
+  const isChangesRequested = status === 'changes_requested';
+  const isApproved = status === 'approved' || status === 'active';
+  const isRejected = status === 'rejected';
+
+  let tier = 'Standard Verified';
+  let complianceStatus: any = 'Compliant';
+
+  if (isPending) {
+    tier = 'Pending Review';
+    complianceStatus = 'Review Required';
+  } else if (isUnderReview) {
+    tier = 'Under Review';
+    complianceStatus = 'Under Review';
+  } else if (isChangesRequested) {
+    tier = 'Changes Requested';
+    complianceStatus = 'Changes Requested';
+  } else if (isApproved) {
+    tier = 'Approved';
+    complianceStatus = 'Compliant';
+  } else if (isRejected) {
+    tier = 'Rejected';
+    complianceStatus = 'Rejected';
+  }
+
+  return {
+    id: s.id,
+    vendorCode: `V-${7100 + idx}`,
+    name: s.name,
+    initials: initials || 'SP',
+    category: s.category || 'General Supplies',
+    location: s.address || 'Standard Location',
+    tier,
+    rating: isApproved ? '4.8' : (isRejected ? 'N/A' : 'New'),
+    onTimeRate: isApproved ? '98.0%' : 'N/A',
+    activeOrders: 0,
+    complianceStatus,
+    status,
+    isoCertificate: isApproved ? 'ISO 9001:2015' : 'Pending Verification',
+    isoExpiry: 'Dec 2027',
+    paymentTerms: 'Net 30 Days',
+    contactEmail: s.email || 'contact@supplier.com',
+    website: s.website,
+    phone: s.phone,
+  };
+}
 
 function DashboardLayout() {
   const { selectedOrg, switchOrganization } = useOrganization();
@@ -105,7 +211,7 @@ function DashboardLayout() {
         costCenter: 'Cost Center #101',
         budget: Number(p.budget || 0),
         requiredDate: p.required_by ? new Date(p.required_by).toLocaleDateString() : 'TBD',
-        status: (p.status ? p.status.charAt(0).toUpperCase() + p.status.slice(1) : 'Draft') as any,
+        status: normalizePrStatus(p.status),
         createdAt: p.created_at ? new Date(p.created_at).toLocaleDateString() : 'Recently',
         notes: p.description,
         specifications: p.specifications || {},
@@ -114,30 +220,7 @@ function DashboardLayout() {
 
       // 2. Fetch Suppliers
       const sups = await apiClient<any[]>('/api/suppliers/');
-      const mappedSups: Supplier[] = (sups || []).map((s, idx) => {
-        const initials = (s.name || '')
-          .split(/\s+/)
-          .slice(0, 2)
-          .map((w: string) => w[0]?.toUpperCase() || '')
-          .join('');
-        return {
-          id: s.id,
-          vendorCode: `V-${7100 + idx}`,
-          name: s.name,
-          initials: initials || 'SP',
-          category: s.category || 'General Supplies',
-          location: s.address || 'Standard Location',
-          tier: 'Standard Verified',
-          rating: '4.8',
-          onTimeRate: '98.0%',
-          activeOrders: 0,
-          complianceStatus: 'Compliant',
-          isoCertificate: 'ISO 9001:2015',
-          isoExpiry: 'Dec 2027',
-          paymentTerms: 'Net 30 Days',
-          contactEmail: s.email || 'contact@supplier.com',
-        };
-      });
+      const mappedSups: Supplier[] = (sups || []).map(mapApiSupplierToUi);
       setSuppliers(mappedSups);
 
       // 3. Fetch Purchase Orders
@@ -319,6 +402,17 @@ function DashboardLayout() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
+  const refreshSuppliers = useCallback(async () => {
+    try {
+      const sups = await apiClient<any[]>('/api/suppliers/');
+      if (sups) {
+        setSuppliers(sups.map(mapApiSupplierToUi));
+      }
+    } catch (err) {
+      console.error('Failed to refresh suppliers:', err);
+    }
+  }, []);
+
   const handleNavigate = (view: AppView, targetId?: string) => {
     setActiveView(view);
     if (view === 'quotations' && targetId) {
@@ -327,6 +421,7 @@ function DashboardLayout() {
       setSelectedApprovalId(targetId);
     } else if (view === 'suppliers') {
       setHighlightedSupplierId(targetId);
+      refreshSuppliers();
     } else if (view === 'purchase-orders') {
       setHighlightedPo(targetId);
     }
@@ -351,6 +446,7 @@ function DashboardLayout() {
       const newPr: PurchaseRequest = {
         ...req,
         id: created.id || req.id,
+        status: normalizePrStatus(created.status || req.status),
       };
       setPurchaseRequests((prev) => [newPr, ...prev]);
       pushActivity(`${newPr.id} created for ${newPr.title}`, 'primary');
@@ -383,7 +479,15 @@ function DashboardLayout() {
       console.warn('Backend patch notice:', err);
     }
     setPurchaseRequests((prev) =>
-      prev.map((pr) => (pr.id === id ? { ...pr, ...patch } : pr))
+      prev.map((pr) =>
+        pr.id === id
+          ? {
+              ...pr,
+              ...patch,
+              ...(patch.status ? { status: normalizePrStatus(patch.status) } : {}),
+            }
+          : pr
+      )
     );
     showToast(`${id} updated.`);
   };
@@ -670,6 +774,7 @@ function DashboardLayout() {
               <PurchaseRequestsView
                 requests={purchaseRequests}
                 onNavigate={handleNavigate}
+                onRefreshSuppliers={refreshSuppliers}
                 onAddRequest={handleAddRequest}
                 onUpdateRequest={handleUpdateRequest}
                 onDeleteRequest={handleDeleteRequest}
@@ -712,6 +817,7 @@ function DashboardLayout() {
                 suppliers={suppliers}
                 highlightedSupplierId={highlightedSupplierId}
                 onResolveCompliance={handleResolveCompliance}
+                onRefreshSuppliers={refreshSuppliers}
                 onAddSupplier={async (sup) => {
                   try {
                     await apiClient('/api/suppliers/', {

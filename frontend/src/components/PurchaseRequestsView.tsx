@@ -22,10 +22,12 @@ import {
   PurchaseRequest,
   PurchaseRequestStatus,
 } from '../types/procurement';
+import { SupplierIntelligencePanel } from './SupplierIntelligencePanel';
 
 interface PurchaseRequestsViewProps {
   requests: PurchaseRequest[];
   onNavigate: (view: AppView, targetId?: string) => void;
+  onRefreshSuppliers?: () => Promise<void>;
   onAddRequest: (req: PurchaseRequest) => void;
   onUpdateRequest: (id: string, patch: Partial<PurchaseRequest>) => void;
   onDeleteRequest: (id: string) => void;
@@ -96,9 +98,35 @@ const STATUS_STYLE: Record<
   },
 };
 
+export const DEFAULT_STATUS_STYLE: { bg: string; text: string; dot: string } = {
+  bg: 'bg-surface-container-high',
+  text: 'text-on-surface',
+  dot: 'bg-outline',
+};
+
+export const getStatusStyle = (
+  status?: string | null
+): { bg: string; text: string; dot: string } => {
+  if (!status) return DEFAULT_STATUS_STYLE;
+
+  if (status in STATUS_STYLE) {
+    return STATUS_STYLE[status as PurchaseRequestStatus];
+  }
+
+  const clean = status.trim().toLowerCase().replace(/[_-]+/g, ' ');
+  for (const [key, val] of Object.entries(STATUS_STYLE)) {
+    if (key.toLowerCase().replace(/[_-]+/g, ' ') === clean) {
+      return val;
+    }
+  }
+
+  return DEFAULT_STATUS_STYLE;
+};
+
 export const PurchaseRequestsView: React.FC<PurchaseRequestsViewProps> = ({
   requests,
   onNavigate,
+  onRefreshSuppliers,
   onAddRequest,
   onUpdateRequest,
   onDeleteRequest,
@@ -121,6 +149,7 @@ export const PurchaseRequestsView: React.FC<PurchaseRequestsViewProps> = ({
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [rfqInspectPr, setRfqInspectPr] = useState<PurchaseRequest | null>(null);
   const [editingDraft, setEditingDraft] = useState<PurchaseRequest | null>(null);
+  const [findSuppliersPr, setFindSuppliersPr] = useState<PurchaseRequest | null>(null);
 
   // New Request Form state
   const [formTitle, setFormTitle] = useState('');
@@ -146,17 +175,22 @@ export const PurchaseRequestsView: React.FC<PurchaseRequestsViewProps> = ({
     return requests.filter((pr) => {
       if (
         q &&
-        !pr.id.toLowerCase().includes(q) &&
-        !pr.title.toLowerCase().includes(q) &&
-        !pr.requester.toLowerCase().includes(q) &&
-        !pr.department.toLowerCase().includes(q)
+        !(pr.id || '').toLowerCase().includes(q) &&
+        !(pr.title || '').toLowerCase().includes(q) &&
+        !(pr.requester || '').toLowerCase().includes(q) &&
+        !(pr.department || '').toLowerCase().includes(q)
       ) {
         return false;
       }
-      if (statusFilter && pr.status !== statusFilter) return false;
+      if (
+        statusFilter &&
+        (pr.status || '').toLowerCase() !== statusFilter.toLowerCase()
+      ) {
+        return false;
+      }
       if (categoryFilter && pr.category !== categoryFilter) return false;
       if (departmentFilter && pr.department !== departmentFilter) return false;
-      if (maxBudgetFilter && pr.budget > Number(maxBudgetFilter)) return false;
+      if (maxBudgetFilter && (pr.budget || 0) > Number(maxBudgetFilter)) return false;
       return true;
     });
   }, [requests, searchQuery, statusFilter, categoryFilter, departmentFilter, maxBudgetFilter]);
@@ -328,38 +362,41 @@ export const PurchaseRequestsView: React.FC<PurchaseRequestsViewProps> = ({
   };
 
   const getPrimaryAction = (pr: PurchaseRequest) => {
-    switch (pr.status) {
-      case 'Pending Approval':
+    const s = (pr.status || '').trim().toLowerCase().replace(/[_-]+/g, ' ');
+    switch (s) {
+      case 'pending approval':
+      case 'pending':
         return {
           label: 'Review',
           tone: 'text-primary',
           onClick: () => onNavigate('approvals', pr.id),
         };
-      case 'Evaluation':
+      case 'evaluation':
         return {
           label: 'Compare Quotes',
           tone: 'text-primary',
           onClick: () => onNavigate('quotations', pr.id),
         };
-      case 'RFQ in Progress':
+      case 'rfq in progress':
+      case 'rfq':
         return {
           label: 'View RFQ',
           tone: 'text-primary',
           onClick: () => setRfqInspectPr(pr),
         };
-      case 'Approved':
+      case 'approved':
         return {
           label: 'Create PO',
           tone: 'text-primary',
           onClick: () => onCreatePoFromPr(pr),
         };
-      case 'Draft':
+      case 'draft':
         return {
           label: 'Continue',
           tone: 'text-on-surface',
           onClick: () => openCreateForm(pr),
         };
-      case 'PO Created':
+      case 'po created':
         return {
           label: 'View PO',
           tone: 'text-primary',
@@ -601,7 +638,7 @@ export const PurchaseRequestsView: React.FC<PurchaseRequestsViewProps> = ({
                 </tr>
               ) : (
                 paginatedRequests.map((pr) => {
-                  const statusCfg = STATUS_STYLE[pr.status];
+                  const statusCfg = getStatusStyle(pr.status);
                   const action = getPrimaryAction(pr);
                   return (
                     <tr
@@ -613,7 +650,7 @@ export const PurchaseRequestsView: React.FC<PurchaseRequestsViewProps> = ({
                           <div className="flex items-center gap-2">
                             <span
                               className={`text-[12px] font-semibold font-mono ${
-                                pr.status === 'Draft' ? 'text-secondary' : 'text-primary'
+                                (pr.status || '').toLowerCase() === 'draft' ? 'text-secondary' : 'text-primary'
                               }`}
                             >
                               {pr.id}
@@ -634,7 +671,7 @@ export const PurchaseRequestsView: React.FC<PurchaseRequestsViewProps> = ({
                         {pr.category}
                       </td>
                       <td className="py-3.5 px-2 text-[13px] font-mono font-semibold text-on-surface text-right whitespace-nowrap tabular-nums">
-                        ${pr.budget.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                        ${(pr.budget || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}
                       </td>
                       <td className="py-3.5 px-2 text-[13px] text-secondary whitespace-nowrap">
                         {pr.requiredDate}
@@ -644,7 +681,7 @@ export const PurchaseRequestsView: React.FC<PurchaseRequestsViewProps> = ({
                           className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[12px] font-medium ${statusCfg.bg} ${statusCfg.text}`}
                         >
                           <span className={`w-1.5 h-1.5 rounded-full ${statusCfg.dot}`} />
-                          {pr.status}
+                          {pr.status || 'Draft'}
                         </span>
                       </td>
                       <td className="py-3.5 pl-2 pr-4 text-right whitespace-nowrap relative">
@@ -1128,13 +1165,13 @@ export const PurchaseRequestsView: React.FC<PurchaseRequestsViewProps> = ({
                 <div className="p-3 rounded-lg bg-surface-container-low">
                   <span className="text-[11px] text-secondary block">Authorized Budget</span>
                   <span className="font-semibold font-mono text-on-surface tabular-nums">
-                    ${rfqInspectPr.budget.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                    ${(rfqInspectPr.budget || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}
                   </span>
                 </div>
                 <div className="p-3 rounded-lg bg-surface-container-low">
                   <span className="text-[11px] text-secondary block">Batch Quantity</span>
                   <span className="font-medium text-on-surface tabular-nums">
-                    {rfqInspectPr.quantity.toLocaleString()} {rfqInspectPr.unit}
+                    {(rfqInspectPr.quantity || 0).toLocaleString()} {rfqInspectPr.unit || 'units'}
                   </span>
                 </div>
                 <div className="p-3 rounded-lg bg-surface-container-low">
@@ -1195,6 +1232,17 @@ export const PurchaseRequestsView: React.FC<PurchaseRequestsViewProps> = ({
             </div>
 
             <div className="px-5 py-3.5 bg-surface-container-low flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setRfqInspectPr(null);
+                  setFindSuppliersPr(rfqInspectPr);
+                }}
+                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-blue-50 text-blue-700 text-[13px] font-medium hover:bg-blue-100 cursor-pointer border border-blue-200"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>Find Suppliers</span>
+              </button>
               {rfqInspectPr.status === 'RFQ in Progress' && (
                 <button
                   type="button"
@@ -1219,6 +1267,23 @@ export const PurchaseRequestsView: React.FC<PurchaseRequestsViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Supplier Intelligence Panel */}
+      {findSuppliersPr && (
+        <SupplierIntelligencePanel
+          purchaseRequest={findSuppliersPr}
+          onImported={async (_supplierId) => {
+            if (onRefreshSuppliers) {
+              await onRefreshSuppliers();
+            }
+          }}
+          onViewSupplier={(supplierId) => {
+            setFindSuppliersPr(null);
+            onNavigate('suppliers', supplierId);
+          }}
+          onClose={() => setFindSuppliersPr(null)}
+        />
       )}
     </div>
   );

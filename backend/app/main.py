@@ -6,10 +6,12 @@ from app.database.connection import test_db_connection
 
 from app.routes.organizations import router as organization_router
 from app.routes.suppliers import router as supplier_router
+from app.routes.supplier_verification import router as supplier_verification_router
 from app.routes.purchase_requests import router as purchase_request_router
 from app.routes.quotations import router as quotation_router
 from app.routes.approvals import router as approval_router
 from app.routes.purchase_orders import router as purchase_order_router
+from app.routes.supplier_intelligence import router as supplier_intelligence_router
 
 
 app = FastAPI(
@@ -45,11 +47,13 @@ app.add_middleware(
 
 # Register API routers
 app.include_router(organization_router)
+app.include_router(supplier_verification_router)
 app.include_router(supplier_router)
 app.include_router(purchase_request_router)
 app.include_router(quotation_router)
 app.include_router(approval_router)
 app.include_router(purchase_order_router)
+app.include_router(supplier_intelligence_router)
 
 
 @app.get("/")

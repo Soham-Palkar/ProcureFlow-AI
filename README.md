@@ -1,53 +1,89 @@
-# ProcureFlow AI --- MVP Documentation
+# ProcureFlow AI — Full-Stack Procurement Management Platform
 
-This folder contains the initial product and engineering documentation
-for ProcureFlow AI.
+ProcureFlow AI is an AI-powered procurement workflow platform for SMEs and growing businesses. It automates requirement clarification, quotation extraction, technical specification matching, multi-tenant organization management, and human-in-the-loop purchase approval.
 
-## Documents
+---
 
-1.  **SRS.md** --- Software Requirements Specification: product context,
-    scope, users, assumptions, constraints and acceptance criteria.
-2.  **FUNCTIONAL_NON_FUNCTIONAL_REQUIREMENTS.md** --- Detailed
-    functional and non-functional requirements with identifiers and
-    priorities.
-3.  **SYSTEM_ARCHITECTURE_MVP.md** --- MVP architecture, components,
-    data flow, deployment view, security boundaries and implementation
-    sequence.
+## 1. Technology Stack
 
-## Product summary
+- **Frontend:** React 19, TypeScript, Vite 8, Tailwind CSS v4, Lucide React, React Router 7, `@supabase/supabase-js`.
+- **Backend:** Python 3.10, FastAPI, SQLAlchemy ORM, Supabase PostgreSQL, PyMuPDF, Google Gemini API (`gemini-2.5-flash`).
+- **Authentication:** Supabase Auth (Email/Password, Google OAuth, Password Recovery).
+- **Multi-Tenancy:** Tenant isolation enforced server-side via `X-Organization-ID` header and database foreign keys.
 
-ProcureFlow AI is an AI-assisted procurement workflow platform for SMEs
-and manufacturers. It helps a company turn an internal purchase
-requirement into supplier outreach, quotation collection, evidence-based
-comparison, human approval and purchase-order preparation.
+---
 
-The MVP is designed around a human-controlled workflow. AI can extract,
-classify, summarize and recommend, but it must not independently approve
-purchases, make binding commitments or send purchase orders without
-explicit authorization.
+## 2. Getting Started
 
-## MVP boundary
+### 2.1 Backend Setup
 
-The first MVP focuses on:
+1. Navigate to the backend directory:
+   ```bash
+   cd backend
+   ```
+2. Activate virtual environment:
+   ```powershell
+   # Windows PowerShell
+   .venv\Scripts\Activate.ps1
+   ```
+3. Ensure `.env` is configured (see `.env.example`):
+   ```env
+   DATABASE_URL=postgresql+psycopg://...
+   SUPABASE_URL=https://<project-id>.supabase.co
+   SUPABASE_ANON_KEY=...
+   GEMINI_API_KEY=...
+   GEMINI_MODEL=gemini-2.5-flash
+   ALLOWED_ORIGINS=http://localhost:3000
+   ```
+4. Run the FastAPI development server:
+   ```bash
+   uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+   ```
 
--   Purchase request creation and tracking.
--   Supplier directory for existing and discovered suppliers.
--   RFQ preparation and email sending.
--   Supplier email replies and quotation attachment intake, subject to
-    mailbox integration availability.
--   PDF and spreadsheet quotation extraction.
--   Evidence-based quotation comparison and supplier risk flags.
--   Human review and approval.
--   Purchase order draft generation and controlled sending.
--   Basic supplier performance records.
+### 2.2 Frontend Setup
 
-External supplier discovery/enrichment (Olostep and Crustdata),
-automated negotiation, advanced analytics, multi-tenant SaaS billing and
-ERP integrations are planned extensions unless time and API access
-permit them in the hackathon MVP.
+1. Navigate to the frontend directory:
+   ```bash
+   cd frontend
+   ```
+2. Ensure `.env` is configured:
+   ```env
+   VITE_API_BASE_URL=http://localhost:8000
+   VITE_SUPABASE_URL=https://<project-id>.supabase.co
+   VITE_SUPABASE_ANON_KEY=...
+   ```
+3. Install dependencies:
+   ```bash
+   npm install
+   ```
+4. Start the Vite development server:
+   ```bash
+   npm run dev
+   ```
+5. Open browser at `http://localhost:3000`.
 
-## Status and assumptions
+---
 
-These are baseline MVP documents, not a claim that the features have
-already been implemented. Requirements should be revised as the team
-validates scope, API access, security and the demo workflow.
+## 3. Running Verification Tests
+
+Run the multi-tenant isolation and RBAC test suite against PostgreSQL:
+```bash
+cd backend
+.venv\Scripts\python.exe test_tenant_isolation.py
+```
+
+Run frontend build check:
+```bash
+cd frontend
+npm run build
+```
+
+---
+
+## 4. Key Documentation
+
+- [`docs/FULLSTACK_AUDIT.md`](docs/FULLSTACK_AUDIT.md) — Initial codebase audit, gaps, and architecture findings.
+- [`docs/FRONTEND_BACKEND_MAPPING.md`](docs/FRONTEND_BACKEND_MAPPING.md) — Endpoint mappings, HTTP methods, and contracts.
+- [`docs/AUTHENTICATION_SETUP.md`](docs/AUTHENTICATION_SETUP.md) — Supabase Auth, Google OAuth, and redirect instructions.
+- [`docs/SECURITY_REVIEW.md`](docs/SECURITY_REVIEW.md) — Application security analysis, tenant boundaries, and RBAC report.
+- [`docs/INTEGRATION_PROGRESS.md`](docs/INTEGRATION_PROGRESS.md) — Integration tracker and status overview.

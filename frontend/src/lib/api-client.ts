@@ -1,6 +1,6 @@
 import { supabase } from './supabase';
 
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000').replace(/\/+$/, '');
+const API_BASE_URL = (import.meta.env?.VITE_API_BASE_URL || 'http://localhost:8000').replace(/\/+$/, '');
 
 export class ApiError extends Error {
   status: number;
@@ -14,9 +14,10 @@ export class ApiError extends Error {
   }
 }
 
-interface RequestOptions extends RequestInit {
+export interface RequestOptions extends Omit<RequestInit, 'body'> {
   organizationId?: string | null;
   params?: Record<string, string | number | boolean | undefined>;
+  body?: any;
 }
 
 export async function apiClient<T = any>(
@@ -60,14 +61,32 @@ export async function apiClient<T = any>(
 
   // Handle JSON vs FormData
   const isFormData = body instanceof FormData;
-  if (!isFormData && body && typeof body === 'object') {
-    headers['Content-Type'] = 'application/json';
+  let finalBody: BodyInit | null | undefined = undefined;
+
+  if (isFormData) {
+    finalBody = body;
+  } else if (body !== undefined && body !== null) {
+    if (typeof body === 'string') {
+      // Body is already serialized string: do NOT stringify again
+      finalBody = body;
+      if (!headers['Content-Type']) {
+        headers['Content-Type'] = 'application/json';
+      }
+    } else if (typeof body === 'object') {
+      // Plain object: serialize exactly once and set Content-Type
+      finalBody = JSON.stringify(body);
+      if (!headers['Content-Type']) {
+        headers['Content-Type'] = 'application/json';
+      }
+    } else {
+      finalBody = String(body);
+    }
   }
 
   const response = await fetch(url, {
     ...restOptions,
     headers,
-    body: isFormData ? body : body && typeof body === 'object' ? JSON.stringify(body) : body,
+    body: finalBody,
   });
 
   // NOTE: No automatic refresh-and-retry on 401.
