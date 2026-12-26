@@ -8,11 +8,13 @@ import {
   ShoppingBag,
   ShieldCheck,
   BarChart3,
+  LineChart,
   Settings,
   ChevronsUpDown,
   Check,
   X,
   Plus,
+  Send,
 } from 'lucide-react';
 import { AppView } from '../types/procurement';
 import { useOrganization } from '../hooks/useOrganization';
@@ -47,6 +49,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const workspaceItems: { id: AppView; label: string; icon: React.ReactNode }[] = [
     { id: 'overview', label: 'Overview', icon: <LayoutGrid className="w-[18px] h-[18px]" /> },
     { id: 'purchase-requests', label: 'Purchase Requests', icon: <FileText className="w-[18px] h-[18px]" /> },
+    { id: 'rfqs', label: 'RFQs', icon: <Send className="w-[18px] h-[18px]" /> },
     { id: 'suppliers', label: 'Suppliers', icon: <Building2 className="w-[18px] h-[18px]" /> },
     { id: 'quotations', label: 'Quotations', icon: <FileSpreadsheet className="w-[18px] h-[18px]" /> },
     { id: 'purchase-orders', label: 'Purchase Orders', icon: <ShoppingBag className="w-[18px] h-[18px]" /> },
@@ -60,6 +63,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       badge: pendingApprovalsCount,
     },
     { id: 'analytics', label: 'Analytics', icon: <BarChart3 className="w-[18px] h-[18px]" /> },
+    { id: 'procurement-intelligence', label: 'Procurement Intelligence', icon: <LineChart className="w-[18px] h-[18px]" /> },
   ];
 
   const handleNavClick = (view: AppView) => {

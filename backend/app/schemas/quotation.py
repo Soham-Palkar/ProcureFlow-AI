@@ -42,6 +42,10 @@ class QuotationResponse(BaseModel):
     analysis_result: dict | None = None
     analyzed_at: datetime | None = None
     analysis_error: str | None = None
+    # Phase 5 — evaluation fields
+    evaluation_result: dict | None = None
+    evaluation_status: str | None = None
+    evaluated_at: datetime | None = None
     created_at: datetime | None = None
 
     model_config = ConfigDict(from_attributes=True)

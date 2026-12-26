@@ -1,12 +1,16 @@
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
+
+
+ChecklistStatusLiteral = Literal["pending", "verified", "failed", "not_applicable"]
 
 
 class ChecklistItem(BaseModel):
     key: str
     label: str
-    status: str = Field(default="pending", description="pending, verified, failed, not_applicable")
+    status: ChecklistStatusLiteral = Field(default="pending", description="pending, verified, failed, not_applicable")
     notes: str | None = None
     verified_by: UUID | None = None
     verified_at: datetime | None = None
@@ -17,7 +21,7 @@ class ChecklistItem(BaseModel):
 
 class ChecklistItemUpdate(BaseModel):
     key: str
-    status: str = Field(description="pending, verified, failed, not_applicable")
+    status: ChecklistStatusLiteral = Field(description="pending, verified, failed, not_applicable")
     notes: str | None = None
 
 

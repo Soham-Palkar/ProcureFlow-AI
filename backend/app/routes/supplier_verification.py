@@ -6,6 +6,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, status
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import flag_modified
 
 from app.database.connection import get_db
 from app.core.auth import get_current_membership, require_roles
@@ -46,6 +47,49 @@ def _mask_account_number(account_no: str | None) -> str | None:
     if len(clean) <= 4:
         return "****"
     return f"**** **** **** {clean[-4:]}"
+
+
+_ALLOWED_CHECKLIST_STATUSES = {"pending", "verified", "failed", "not_applicable"}
+_PASSING_MANDATORY_STATUSES = {"verified", "not_applicable"}
+_DEFAULT_CHECKLIST_META = {item["key"]: item for item in DEFAULT_CHECKLIST}
+
+
+def _normalize_checklist(raw_checklist: list | None) -> list[dict]:
+    """
+    Return a deep-copied checklist containing all canonical mandatory/optional items
+    while preserving any extra persisted items. Canonical keys always keep their
+    authoritative label and is_mandatory policy.
+    """
+    existing_by_key: dict[str, dict] = {}
+    extras: list[dict] = []
+    if isinstance(raw_checklist, list):
+        for entry in raw_checklist:
+            if not isinstance(entry, dict):
+                continue
+            key = entry.get("key")
+            if not key:
+                continue
+            item_copy = copy.deepcopy(entry)
+            if key in _DEFAULT_CHECKLIST_META:
+                existing_by_key[key] = item_copy
+            else:
+                extras.append(item_copy)
+
+    normalized: list[dict] = []
+    for template in DEFAULT_CHECKLIST:
+        key = template["key"]
+        base = copy.deepcopy(template)
+        if key in existing_by_key:
+            saved = existing_by_key[key]
+            saved_status = saved.get("status")
+            base["status"] = saved_status if saved_status in _ALLOWED_CHECKLIST_STATUSES else "pending"
+            base["notes"] = saved.get("notes") if saved.get("notes") is not None else ""
+            base["verified_by"] = saved.get("verified_by")
+            base["verified_at"] = saved.get("verified_at")
+        normalized.append(base)
+
+    normalized.extend(extras)
+    return normalized
 
 
 def _get_or_create_review(db: Session, supplier: Supplier, membership: OrganizationMember) -> SupplierReview:
@@ -139,7 +183,7 @@ def get_supplier_review(
         bank_document_ref=review.bank_document_ref,
         internal_comments=review.internal_comments,
         outstanding_issues=review.outstanding_issues,
-        checklist=review.checklist or [],
+        checklist=_normalize_checklist(review.checklist),
         reviewed_by=review.reviewed_by,
         reviewer_name=review.reviewer_name,
         reviewed_at=review.reviewed_at,
@@ -204,9 +248,10 @@ def update_supplier_review(
     if "bank_account_number" in update_data and update_data["bank_account_number"]:
         review.bank_account_number = update_data["bank_account_number"].strip()
 
-    # Update checklist items if provided
-    if payload.checklist:
-        current_checklist = list(review.checklist or DEFAULT_CHECKLIST)
+    # Update checklist items if provided.
+    # Always deep-copy and mark JSONB column modified so SQLAlchemy persists in-place dict updates.
+    if payload.checklist is not None:
+        current_checklist = _normalize_checklist(review.checklist)
         now_iso = datetime.now(timezone.utc).isoformat()
 
         for item_update in payload.checklist:
@@ -219,6 +264,9 @@ def update_supplier_review(
                     if item_update.status in ("verified", "failed", "not_applicable"):
                         existing["verified_by"] = str(membership.user_id)
                         existing["verified_at"] = now_iso
+                    else:
+                        existing["verified_by"] = None
+                        existing["verified_at"] = None
                     found = True
                     break
             if not found:
@@ -227,12 +275,13 @@ def update_supplier_review(
                     "label": item_update.key.replace("_", " ").title(),
                     "status": item_update.status,
                     "notes": item_update.notes or "",
-                    "verified_by": str(membership.user_id),
-                    "verified_at": now_iso,
+                    "verified_by": str(membership.user_id) if item_update.status != "pending" else None,
+                    "verified_at": now_iso if item_update.status != "pending" else None,
                     "is_mandatory": True,
                 })
 
         review.checklist = current_checklist
+        flag_modified(review, "checklist")
 
     review.updated_at = datetime.now(timezone.utc)
     review.reviewed_by = membership.user_id
@@ -396,13 +445,13 @@ def approve_supplier(
 
     review = _get_or_create_review(db, supplier, membership)
 
-    # Validation: Require all mandatory verification items to pass
-    checklist = review.checklist or DEFAULT_CHECKLIST
+    # Validation: Require all mandatory verification items in persisted checklist to pass
+    checklist = _normalize_checklist(review.checklist)
     incomplete_checks = []
     for item in checklist:
         if item.get("is_mandatory", True):
             item_status = item.get("status")
-            if item_status not in ("verified", "not_applicable"):
+            if item_status not in _PASSING_MANDATORY_STATUSES:
                 incomplete_checks.append(item.get("label", item.get("key", "Unknown Check")))
 
     if incomplete_checks:
@@ -410,7 +459,7 @@ def approve_supplier(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=(
                 f"Cannot approve supplier: the following mandatory verification checks are incomplete or failed: "
-                f"{', '.join(incomplete_checks)}. Complete these checks before approving."
+                f"{', '.join(incomplete_checks)}. Complete and save these checks before approving."
             )
         )
 

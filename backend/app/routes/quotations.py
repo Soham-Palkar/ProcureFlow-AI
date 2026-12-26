@@ -28,8 +28,10 @@ from app.schemas.quotation import (
 )
 
 from app.services.quotation_extractor import extract_quotation
+from app.services.quotation_analysis_pipeline import run_quotation_analysis
 from app.services.quotation_analyzer import analyze_quotation
 from app.services.specification_matcher import compare_specifications
+from app.services.technical_compliance import evaluate_technical_compliance
 
 
 router = APIRouter(
@@ -306,190 +308,30 @@ def analyze_quotation_endpoint(
             detail="Linked purchase request not found",
         )
 
-    # Read purchase request specifications; do not fabricate fake technical specs if empty.
-    requested_specs = purchase_request.specifications if isinstance(purchase_request.specifications, dict) else {}
-
     if not quotation.document_path:
         raise HTTPException(
             status_code=400,
             detail="Upload a quotation document before analysis",
         )
 
-    base_directory = Path(__file__).resolve().parents[2]
-
-    upload_directory = (
-        base_directory / "uploads" / "quotations"
-    ).resolve()
-
-    document_path = (
-        base_directory / quotation.document_path
-    ).resolve()
-
     try:
-        document_path.relative_to(upload_directory)
-    except ValueError:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid quotation document path",
-        )
-
-    if not document_path.is_file():
+        analysis_result = run_quotation_analysis(db, quotation, purchase_request)
+        return {
+            "message": "Quotation analysis completed successfully",
+            "analysis_status": quotation.analysis_status,
+            "analysis": analysis_result,
+        }
+    except FileNotFoundError:
         raise HTTPException(
             status_code=404,
             detail="Quotation document not found on server",
         )
-
-    quotation.analysis_status = "processing"
-    quotation.analysis_error = None
-    db.commit()
-
-    try:
-        file_bytes = document_path.read_bytes()
-
-        extracted = extract_quotation(
-            file_bytes,
-            document_path.name,
-        )
-
-        extracted_text = extracted.get("text", "")
-
-        if not extracted_text or not extracted_text.strip():
-            raise ValueError(
-                "No readable text found in quotation document. "
-                "The document may require OCR."
-            )
-
-        ai_result = analyze_quotation(extracted_text)
-        quotation_data = ai_result["data"]
-
-        quoted_items = quotation_data.get("items", [])
-
-        if not quoted_items:
-            raise ValueError(
-                "Gemini could not identify any quoted products."
-            )
-
-        if len(quoted_items) > 1:
-            # Find item matching purchase request title, or default to primary item
-            matched_item = next(
-                (
-                    it for it in quoted_items
-                    if purchase_request.title.lower() in (it.get("product_name") or "").lower()
-                ),
-                quoted_items[0]
-            )
-            item = matched_item
-        else:
-            item = quoted_items[0]
-        quoted_specs = item.get("specifications", [])
-
-        comparison = compare_specifications(
-            requested_specs,
-            quoted_specs,
-            quoted_item=item
-        )
-
-        comparisons = [{
-            "product_name": item.get("product_name"),
-            "comparison": comparison,
-        }]
-
-        total_specs = comparison["total_specifications"]
-        total_matched = comparison["matched"]
-        total_mismatched = comparison["mismatched"]
-        total_missing = comparison["missing"]
-        total_not_comparable = comparison.get("not_comparable", 0)
-
-        has_specs = total_specs > 0
-        all_matched = (
-            has_specs
-            and total_matched == total_specs
-        )
-
-        analysis_result = {
-            "quotation_id": str(quotation.id),
-            "purchase_request_id": str(purchase_request.id),
-            "model": ai_result.get("model"),
-            "extraction": quotation_data,
-            "specification_comparisons": comparisons,
-            "summary": {
-                "total_specifications": total_specs,
-                "matched": total_matched,
-                "mismatched": total_mismatched,
-                "missing": total_missing,
-                "not_comparable": total_not_comparable,
-                "match_percentage": round(
-                    (total_matched / (total_specs - total_not_comparable)) * 100,
-                    2,
-                ) if (total_specs - total_not_comparable) > 0 else 0.0,
-                "overall_status": (
-                    "match" if all_matched
-                    else "no_specifications" if not has_specs
-                    else "review_required"
-                ),
-                "has_specifications": has_specs,
-                "message": (
-                    "All technical specifications matched successfully."
-                    if all_matched
-                    else "No technical specifications were provided in this purchase request. Add requirements to enable technical comparison."
-                    if not has_specs
-                    else "Review Required: Specification variance or missing items detected."
-                ),
-            },
-            "document_warning": extracted.get("warning"),
-        }
-
-        # Synchronize scalar attributes into the quotation database record
-        if quotation_data.get("total_amount") is not None:
-            try:
-                quotation.total_amount = Decimal(str(quotation_data["total_amount"]))
-            except Exception:
-                pass
-        if quotation_data.get("currency"):
-            quotation.currency = str(quotation_data["currency"])
-        if quotation_data.get("delivery_days") is not None:
-            try:
-                quotation.delivery_days = int(quotation_data["delivery_days"])
-            except Exception:
-                pass
-        if quotation_data.get("warranty"):
-            quotation.warranty = str(quotation_data["warranty"])
-        if quotation_data.get("payment_terms"):
-            quotation.payment_terms = str(quotation_data["payment_terms"])
-
-        quotation.analysis_result = analysis_result
-        quotation.analysis_status = "completed"
-        quotation.analyzed_at = datetime.now(timezone.utc)
-        quotation.analysis_error = None
-
-        db.commit()
-        db.refresh(quotation)
-
-        return {
-            "message": "Quotation analysis completed successfully",
-            "analysis_status": quotation.analysis_status,
-            "analysis": quotation.analysis_result,
-        }
-
-    except Exception as error:
-        db.rollback()
-
-        quotation = db.query(Quotation).filter(
-            Quotation.id == quotation_id,
-            Quotation.organization_id == membership.organization_id
-        ).first()
-
-        if quotation:
-            quotation.analysis_status = "failed"
-            quotation.analysis_error = str(error)[:1000]
-            db.commit()
-
-        if isinstance(error, ValueError):
-            raise HTTPException(
-                status_code=422,
-                detail=str(error),
-            )
-
+    except ValueError as error:
+        err_msg = str(error)
+        if err_msg == "Invalid quotation document path":
+            raise HTTPException(status_code=400, detail=err_msg)
+        raise HTTPException(status_code=422, detail=err_msg)
+    except Exception:
         raise HTTPException(
             status_code=502,
             detail=(
@@ -497,3 +339,60 @@ def analyze_quotation_endpoint(
                 "Check the server logs and retry."
             ),
         )
+
+
+@router.post("/{quotation_id}/evaluate-compliance")
+def evaluate_quotation_compliance_endpoint(
+    quotation_id: UUID,
+    membership: OrganizationMember = Depends(
+        require_roles("owner", "admin", "procurement_manager")
+    ),
+    db: Session = Depends(get_db),
+):
+    quotation = db.query(Quotation).filter(
+        Quotation.id == quotation_id,
+        Quotation.organization_id == membership.organization_id,
+    ).first()
+
+    if not quotation:
+        raise HTTPException(
+            status_code=404,
+            detail="Quotation not found",
+        )
+
+    purchase_request = db.query(PurchaseRequest).filter(
+        PurchaseRequest.id == quotation.purchase_request_id,
+        PurchaseRequest.organization_id == membership.organization_id,
+    ).first()
+
+    if not purchase_request:
+        raise HTTPException(
+            status_code=404,
+            detail="Linked purchase request not found",
+        )
+
+    if quotation.analysis_status != "completed" or not quotation.analysis_result:
+        raise HTTPException(
+            status_code=400,
+            detail="Quotation must be analyzed before technical compliance can be evaluated.",
+        )
+
+    compliance_result = evaluate_technical_compliance(
+        purchase_request=purchase_request,
+        quotation=quotation,
+    )
+
+    quotation.evaluation_result = compliance_result
+    quotation.evaluation_status = (
+        "evaluated" if compliance_result.get("overall_status") != "not_evaluable" else "failed"
+    )
+    quotation.evaluated_at = datetime.now(timezone.utc)
+
+    db.commit()
+    db.refresh(quotation)
+
+    return {
+        "message": "Technical compliance evaluated successfully",
+        "evaluation_status": quotation.evaluation_status,
+        "evaluation": quotation.evaluation_result,
+    }

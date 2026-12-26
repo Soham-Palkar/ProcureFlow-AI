@@ -36,6 +36,7 @@ interface PurchaseRequestsViewProps {
   onSetAiDrawerOpen: (open: boolean) => void;
   newModalOpen: boolean;
   onSetNewModalOpen: (open: boolean) => void;
+  onOpenCreateRfq?: (pr: PurchaseRequest) => void;
 }
 
 const CATEGORIES: PurchaseCategory[] = [
@@ -135,6 +136,7 @@ export const PurchaseRequestsView: React.FC<PurchaseRequestsViewProps> = ({
   onSetAiDrawerOpen,
   newModalOpen,
   onSetNewModalOpen,
+  onOpenCreateRfq,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('');
@@ -404,14 +406,14 @@ export const PurchaseRequestsView: React.FC<PurchaseRequestsViewProps> = ({
         };
       default:
         return {
-          label: 'Dispatch RFQ',
+          label: 'Create RFQ',
           tone: 'text-primary',
           onClick: () =>
-            onUpdateRequest(pr.id, {
-              status: 'RFQ in Progress',
-              rfqSuppliersCount: 3,
-              quotesReceivedCount: 1,
-            }),
+            onOpenCreateRfq
+              ? onOpenCreateRfq(pr)
+              : onUpdateRequest(pr.id, {
+                  status: 'RFQ in Progress',
+                }),
         };
     }
   };

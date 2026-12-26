@@ -443,3 +443,245 @@ def test_document_upload_validation(admin_member, sample_supplier):
     finally:
         app.dependency_overrides.clear()
 
+
+
+# ---------------------------------------------------------------------------
+# 11. Real SQLAlchemy Session Persistence & Regression Suite
+# ---------------------------------------------------------------------------
+
+
+def _make_real_sqlite_session_factory():
+    from sqlalchemy import create_engine
+    from sqlalchemy.dialects.postgresql import JSONB
+    from sqlalchemy.ext.compiler import compiles
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+    from app.models.organization import Organization
+
+    # Compile PostgreSQL JSONB as SQLite JSON in-process for ORM dirty-tracking tests
+    @compiles(JSONB, "sqlite")
+    def _compile_jsonb_sqlite(type_, compiler, **kw):
+        return "JSON"
+
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+
+    # Strip PostgreSQL-specific server_defaults (gen_random_uuid, NOW, jsonb casts) for SQLite DDL
+    tables = [
+        Organization.__table__,
+        Supplier.__table__,
+        SupplierReview.__table__,
+        SupplierDocument.__table__,
+        SupplierAuditLog.__table__,
+    ]
+    orig_defaults = []
+    for tbl in tables:
+        for col in tbl.columns:
+            orig_defaults.append((col, col.server_default))
+            col.server_default = None
+
+    try:
+        for tbl in tables:
+            tbl.create(bind=engine)
+    finally:
+        for col, sd in orig_defaults:
+            col.server_default = sd
+
+    return sessionmaker(bind=engine, autocommit=False, autoflush=False), engine
+
+
+@pytest.fixture
+def sqlite_verification_env(admin_member):
+    SessionLocal, engine = _make_real_sqlite_session_factory()
+    from app.models.organization import Organization
+
+    org_id = admin_member.organization_id
+    sup_id = uuid.uuid4()
+
+    with SessionLocal() as s:
+        s.add(Organization(id=org_id, name="Acme Org", slug=f"acme-{str(org_id)[:8]}"))
+        s.add(
+            Supplier(
+                id=sup_id,
+                organization_id=org_id,
+                name="Precision Valves Corp",
+                email="compliance@precision.example",
+                gst_number="27AABCP9999K1Z2",
+                status="pending",
+            )
+        )
+        s.commit()
+
+    def _override_db():
+        # Fresh SQLAlchemy Session per HTTP request (mimics production PostgreSQL sessions!)
+        db = SessionLocal()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_current_membership] = lambda: admin_member
+    app.dependency_overrides[get_db] = _override_db
+
+    yield {
+        "SessionLocal": SessionLocal,
+        "org_id": org_id,
+        "supplier_id": sup_id,
+    }
+
+    app.dependency_overrides.clear()
+    engine.dispose()
+
+
+def test_real_session_save_progress_persists_checklist_and_reopen_reloads_and_approves(sqlite_verification_env):
+    sup_id = sqlite_verification_env["supplier_id"]
+    headers = {"X-Organization-ID": str(sqlite_verification_env["org_id"])}
+
+    # 1. Open modal -> GET initializes pending checklist
+    get1 = client.get(f"/api/suppliers/{sup_id}/review", headers=headers)
+    assert get1.status_code == 200
+    assert all(
+        item["status"] == "pending"
+        for item in get1.json()["checklist"]
+        if item["is_mandatory"]
+    )
+
+    # 2. Save Progress with all 5 mandatory checks verified
+    mandatory_keys = [
+        "company_identity",
+        "contact_info",
+        "business_registration",
+        "tax_info",
+        "documents_reviewed",
+    ]
+    put_res = client.put(
+        f"/api/suppliers/{sup_id}/review",
+        headers=headers,
+        json={
+            "checklist": [
+                {"key": k, "status": "verified", "notes": f"Verified {k}"}
+                for k in mandatory_keys
+            ]
+        },
+    )
+    assert put_res.status_code == 200
+
+    # 3. Reopen modal (fresh HTTP request -> new SQLAlchemy Session!) -> must load verified values
+    get2 = client.get(f"/api/suppliers/{sup_id}/review", headers=headers)
+    assert get2.status_code == 200
+    reloaded = {item["key"]: item for item in get2.json()["checklist"]}
+    for k in mandatory_keys:
+        assert reloaded[k]["status"] == "verified", f"Expected persisted 'verified' for {k}, got {reloaded[k]['status']}"
+        assert reloaded[k]["notes"] == f"Verified {k}"
+
+    # 4. Approve Supplier succeeds (200)
+    app_res = client.post(
+        f"/api/suppliers/{sup_id}/approve",
+        headers=headers,
+        json={"comments": "All 5 checks verified and persisted."},
+    )
+    assert app_res.status_code == 200, app_res.text
+    assert app_res.json()["supplier_status"] == "approved"
+
+
+@pytest.mark.parametrize(
+    "incomplete_key,bad_status,expected_label",
+    [
+        ("tax_info", "pending", "Tax information verified"),
+        ("documents_reviewed", "pending", "Required documents reviewed"),
+        ("company_identity", "failed", "Company identity verified"),
+        ("contact_info", "failed", "Contact information verified"),
+        ("business_registration", "pending", "Business registration verified"),
+    ],
+)
+def test_real_session_blocks_approval_when_any_mandatory_check_pending_or_failed(
+    sqlite_verification_env,
+    incomplete_key,
+    bad_status,
+    expected_label,
+):
+    sup_id = sqlite_verification_env["supplier_id"]
+    headers = {"X-Organization-ID": str(sqlite_verification_env["org_id"])}
+
+    mandatory_keys = [
+        "company_identity",
+        "contact_info",
+        "business_registration",
+        "tax_info",
+        "documents_reviewed",
+    ]
+    client.put(
+        f"/api/suppliers/{sup_id}/review",
+        headers=headers,
+        json={
+            "checklist": [
+                {"key": k, "status": bad_status if k == incomplete_key else "verified"}
+                for k in mandatory_keys
+            ]
+        },
+    )
+
+    res = client.post(f"/api/suppliers/{sup_id}/approve", headers=headers, json={})
+    assert res.status_code == 400
+    assert expected_label in res.json()["detail"]
+
+
+def test_real_session_unsaved_changes_cannot_approve(sqlite_verification_env):
+    sup_id = sqlite_verification_env["supplier_id"]
+    headers = {"X-Organization-ID": str(sqlite_verification_env["org_id"])}
+
+    # Simulate unsaved frontend state: GET initialized review as pending, user never called PUT /review
+    client.get(f"/api/suppliers/{sup_id}/review", headers=headers)
+    res = client.post(f"/api/suppliers/{sup_id}/approve", headers=headers, json={})
+    assert res.status_code == 400
+    assert "Tax information verified" in res.json()["detail"]
+    assert "Required documents reviewed" in res.json()["detail"]
+
+
+def test_real_session_na_policy_and_corrupted_partial_checklist_guard(sqlite_verification_env):
+    sup_id = sqlite_verification_env["supplier_id"]
+    headers = {"X-Organization-ID": str(sqlite_verification_env["org_id"])}
+
+    # Invalid checklist status rejected by Pydantic (422)
+    invalid_res = client.put(
+        f"/api/suppliers/{sup_id}/review",
+        headers=headers,
+        json={"checklist": [{"key": "tax_info", "status": "waived"}]},
+    )
+    assert invalid_res.status_code == 422
+
+    # Partial DB checklist missing tax_info / documents_reviewed still rejected on approve
+    client.get(f"/api/suppliers/{sup_id}/review", headers=headers)
+    with sqlite_verification_env["SessionLocal"]() as s:
+        rev = s.query(SupplierReview).filter(SupplierReview.supplier_id == sup_id).first()
+        rev.checklist = [{"key": "company_identity", "label": "Company identity verified", "status": "verified", "is_mandatory": True}]
+        s.commit()
+
+    partial_block = client.post(f"/api/suppliers/{sup_id}/approve", headers=headers, json={})
+    assert partial_block.status_code == 400
+    assert "Tax information verified" in partial_block.json()["detail"]
+
+    # Policy: Mandatory checks accept verified + not_applicable (N/A); optional checks left pending/failed do not block
+    put_na = client.put(
+        f"/api/suppliers/{sup_id}/review",
+        headers=headers,
+        json={
+            "checklist": [
+                {"key": "company_identity", "status": "verified"},
+                {"key": "contact_info", "status": "verified"},
+                {"key": "business_registration", "status": "verified"},
+                {"key": "tax_info", "status": "verified"},
+                {"key": "documents_reviewed", "status": "not_applicable", "notes": "Exempt under MSME category"},
+                {"key": "certifications", "status": "pending"},
+                {"key": "banking_details", "status": "failed"},
+            ]
+        },
+    )
+    assert put_na.status_code == 200
+
+    approve_na = client.post(f"/api/suppliers/{sup_id}/approve", headers=headers, json={})
+    assert approve_na.status_code == 200, approve_na.text
+    assert approve_na.json()["supplier_status"] == "approved"

@@ -1,21 +1,37 @@
-
 from sqlalchemy import (
+    CheckConstraint,
     Column,
-    String,
-    Text,
-    Integer,
-    Numeric,
     DateTime,
     ForeignKey,
-    text
+    Index,
+    Integer,
+    Numeric,
+    String,
+    Text,
+    text,
 )
-from sqlalchemy.dialects.postgresql import UUID, JSONB
+from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.orm import relationship
 
 from app.database.connection import Base
 
 
+QUOTATION_ALLOWED_SUBMISSION_SOURCES = (
+    "internal_upload",
+    "supplier_portal",
+)
+
+
 class Quotation(Base):
     __tablename__ = "quotations"
+
+    __table_args__ = (
+        CheckConstraint(
+            "submission_source IN ('internal_upload', 'supplier_portal')",
+            name="ck_quotations_submission_source",
+        ),
+        Index("ix_quotations_rfq_id", "rfq_id"),
+    )
 
     id = Column(
         UUID(as_uuid=True),
@@ -31,6 +47,26 @@ class Quotation(Base):
 
     supplier_id = Column(UUID(as_uuid=True), ForeignKey("suppliers.id", ondelete="CASCADE"), nullable=False)
     purchase_request_id = Column(UUID(as_uuid=True), ForeignKey("purchase_requests.id", ondelete="CASCADE"), nullable=False)
+
+    # Phase 6 — RFQ & Supplier Portal provenance (nullable for backward compatibility)
+    rfq_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("rfqs.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    rfq_invitation_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("rfq_invitations.id", ondelete="SET NULL"),
+        nullable=True,
+        unique=True,
+    )
+    submission_source = Column(
+        String(30),
+        nullable=False,
+        default="internal_upload",
+        server_default=text("'internal_upload'"),
+    )
+    supplier_notes = Column(Text, nullable=True)
 
     total_amount = Column(Numeric(12, 2), nullable=True)
     currency = Column(String(10), server_default=text("'INR'"))
@@ -55,3 +91,41 @@ class Quotation(Base):
     analyzed_at = Column(DateTime(timezone=True), nullable=True)
 
     analysis_error = Column(Text, nullable=True)
+
+    # Phase 5 — evaluation fields
+    # Populated by the scoring engine after multi-quotation evaluation.
+    # Intentionally separate from analysis_result so that re-uploading a
+    # document resets analysis without destroying evaluation data, and
+    # re-running an evaluation can reset these without touching analysis.
+    evaluation_result = Column(JSONB, nullable=True)
+
+    evaluation_status = Column(
+        String(30),
+        server_default=text("'not_evaluated'")
+    )
+
+    evaluated_at = Column(DateTime(timezone=True), nullable=True)
+
+    # Relationships
+    rfq = relationship(
+        "RFQ",
+        back_populates="quotations",
+        foreign_keys=[rfq_id],
+    )
+    rfq_invitation = relationship(
+        "RFQInvitation",
+        back_populates="quotation",
+        foreign_keys=[rfq_invitation_id],
+    )
+    supplier = relationship(
+        "Supplier",
+        foreign_keys=[supplier_id],
+    )
+    purchase_request = relationship(
+        "PurchaseRequest",
+        foreign_keys=[purchase_request_id],
+    )
+
+    def __init__(self, **kwargs):
+        kwargs.setdefault("submission_source", "internal_upload")
+        super().__init__(**kwargs)

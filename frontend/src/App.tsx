@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useNavigate } from 'react-router-dom';
-import { AuthProvider } from './contexts/AuthContext';
+import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { OrganizationProvider, useOrganization } from './contexts/OrganizationContext';
 import { ProtectedRoute } from './components/auth/ProtectedRoute';
 import { Login } from './pages/auth/Login';
@@ -9,7 +9,11 @@ import { ForgotPassword } from './pages/auth/ForgotPassword';
 import { ResetPassword } from './pages/auth/ResetPassword';
 import { AuthCallback } from './pages/auth/AuthCallback';
 import { OrganizationSetup } from './pages/onboarding/OrganizationSetup';
+import { SupplierRFQPortalPage } from './pages/SupplierRFQPortalPage';
+import { SupplierPOPortalPage } from './pages/SupplierPOPortalPage';
 import { QuotationUploadModal } from './components/QuotationUploadModal';
+import { CreateRFQModal } from './components/CreateRFQModal';
+import { RFQsView } from './components/RFQsView';
 
 import { Sidebar } from './components/Sidebar';
 import { Header, NotificationItem } from './components/Header';
@@ -21,13 +25,24 @@ import { ApprovalDecisionView } from './components/ApprovalDecisionView';
 import { SuppliersView } from './components/SuppliersView';
 import { PurchaseOrdersView } from './components/PurchaseOrdersView';
 import { AnalyticsView } from './components/AnalyticsView';
+import { ProcurementIntelligenceView } from './components/ProcurementIntelligenceView';
 import { OrganizationSettingsView } from './components/OrganizationSettingsView';
-import { apiClient } from './lib/api-client';
+import {
+  apiClient,
+  approvePoApi,
+  listEligiblePoApproversApi,
+  listPendingPoApprovalsApi,
+  rejectPoApi,
+  requestChangesPoApi,
+} from './lib/api-client';
+import { mapBackendPoToUi } from './utils/poApprovalUtils';
 
 import {
   ActivityItem,
   AppView,
   ApprovalRequest,
+  EligibleApprover,
+  PendingPOApprovalItem,
   PurchaseOrder,
   PurchaseRequest,
   PurchaseRequestStatus,
@@ -142,8 +157,14 @@ function mapApiSupplierToUi(s: any, idx: number): Supplier {
 }
 
 function DashboardLayout() {
-  const { selectedOrg, switchOrganization } = useOrganization();
-  const [activeView, setActiveView] = useState<AppView>('overview');
+  const { user } = useAuth();
+  const { selectedOrg, currentRole, switchOrganization } = useOrganization();
+  const [activeView, setActiveView] = useState<AppView>(() => {
+    if (typeof window !== 'undefined' && window.location.pathname === '/app/procurement-intelligence') {
+      return 'procurement-intelligence';
+    }
+    return 'overview';
+  });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
@@ -152,6 +173,10 @@ function DashboardLayout() {
   // Data is loaded exclusively from the authenticated backend APIs.
   const [purchaseRequests, setPurchaseRequests] = useState<PurchaseRequest[]>([]);
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
+  const [pendingPoApprovals, setPendingPoApprovals] = useState<PendingPOApprovalItem[]>([]);
+  const [pendingPoLoading, setPendingPoLoading] = useState(false);
+  const [pendingPoError, setPendingPoError] = useState<string | null>(null);
+  const [eligiblePoApprovers, setEligiblePoApprovers] = useState<EligibleApprover[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrder[]>([]);
   const [quotationEvaluations, setQuotationEvaluations] = useState<QuotationEvaluation[]>([]);
@@ -164,8 +189,10 @@ function DashboardLayout() {
 
   const [aiDrawerOpen, setAiDrawerOpen] = useState(false);
   const [newPrModalOpen, setNewPrModalOpen] = useState(false);
+  const [createRfqPrId, setCreateRfqPrId] = useState<string | null>(null);
   const [dataLoading, setDataLoading] = useState(false);
   const [dataError, setDataError] = useState<string | null>(null);
+  const [quotationRefreshKey, setQuotationRefreshKey] = useState(0);
   const [globalToast, setGlobalToast] = useState<string | null>(null);
   const [notificationsRead, setNotificationsRead] = useState(false);
 
@@ -217,6 +244,9 @@ function DashboardLayout() {
         specifications: p.specifications || {},
       }));
       setPurchaseRequests(mappedPrs);
+      if (mappedPrs.length > 0 && !selectedEvaluationPrId) {
+        setSelectedEvaluationPrId(mappedPrs[0].id);
+      }
 
       // 2. Fetch Suppliers
       const sups = await apiClient<any[]>('/api/suppliers/');
@@ -225,22 +255,42 @@ function DashboardLayout() {
 
       // 3. Fetch Purchase Orders
       const pos = await apiClient<any[]>('/api/purchase-orders/');
-      const mappedPos: PurchaseOrder[] = (pos || []).map((po) => ({
-        id: po.id,
-        poNumber: po.po_number,
-        prId: po.purchase_request_id || 'PR-Direct',
-        supplierName: 'Authorized Supplier',
-        itemSummary: 'Procured Materials',
-        quantity: '1 batch',
-        totalAmount: Number(po.total_amount || 0),
-        issuedDate: po.created_at ? new Date(po.created_at).toLocaleDateString() : 'Recently',
-        expectedDelivery: 'In 14 Days',
-        paymentTerms: 'Net 30 Days',
-        status: (po.status as any) || 'Issued',
-      }));
+      const mappedPos: PurchaseOrder[] = (pos || []).map((po) => {
+        const sup = mappedSups.find((s) => s.id === po.supplier_id);
+        const pr = mappedPrs.find((p) => p.id === po.purchase_request_id);
+        return mapBackendPoToUi(
+          po,
+          sup?.name,
+          pr?.title,
+          pr ? `${pr.quantity} ${pr.unit}` : undefined
+        );
+      });
       setPurchaseOrders(mappedPos);
 
-      // 4. Fetch Approvals
+      // 3b. Fetch Pending PO Approvals (Phase 6.3) & Eligible Approvers
+      setPendingPoLoading(true);
+      setPendingPoError(null);
+      try {
+        const pendingPos = await listPendingPoApprovalsApi();
+        setPendingPoApprovals(Array.isArray(pendingPos) ? pendingPos : []);
+      } catch (err: any) {
+        setPendingPoError(err?.message || 'Failed to load pending PO approvals.');
+      } finally {
+        setPendingPoLoading(false);
+      }
+
+      if (currentRole && ['owner', 'admin', 'procurement_manager', 'approver'].includes(currentRole)) {
+        try {
+          const approverList = await listEligiblePoApproversApi();
+          setEligiblePoApprovers(Array.isArray(approverList) ? approverList : []);
+        } catch {
+          setEligiblePoApprovers([]);
+        }
+      } else {
+        setEligiblePoApprovers([]);
+      }
+
+      // 4. Fetch Legacy PR-Level Approvals
       const aprs = await apiClient<any[]>('/api/approvals/');
       const statusMap: Record<string, ApprovalRequest['status']> = {
         pending: 'Waiting for Your Approval',
@@ -248,7 +298,9 @@ function DashboardLayout() {
         changes_requested: 'Changes Requested',
         rejected: 'Rejected',
       };
-      const mappedApprovals: ApprovalRequest[] = (aprs || []).map((a) => {
+      const mappedApprovals: ApprovalRequest[] = (aprs || [])
+        .filter((a) => a.approval_type !== 'purchase_order')
+        .map((a) => {
         const matchingPr = mappedPrs.find((p) => p.id === a.purchase_request_id);
         return {
           id: String(a.id),
@@ -415,6 +467,13 @@ function DashboardLayout() {
 
   const handleNavigate = (view: AppView, targetId?: string) => {
     setActiveView(view);
+    if (typeof window !== 'undefined') {
+      const targetPath =
+        view === 'procurement-intelligence' ? '/app/procurement-intelligence' : '/app';
+      if (window.location.pathname !== targetPath) {
+        window.history.pushState({ view }, '', targetPath);
+      }
+    }
     if (view === 'quotations' && targetId) {
       setSelectedEvaluationPrId(targetId);
     } else if (view === 'approvals' && targetId) {
@@ -427,6 +486,18 @@ function DashboardLayout() {
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
+
+  useEffect(() => {
+    const onPopState = () => {
+      if (window.location.pathname === '/app/procurement-intelligence') {
+        setActiveView('procurement-intelligence');
+      } else if (window.location.pathname === '/app' || window.location.pathname === '/app/') {
+        setActiveView('overview');
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   const handleAddRequest = async (req: PurchaseRequest) => {
     try {
@@ -643,6 +714,27 @@ function DashboardLayout() {
     }
   };
 
+  const handleApprovePo = async (poId: string, comments?: string) => {
+    const updated = await approvePoApi(poId, comments);
+    await loadTenantData();
+    pushActivity(`${updated.po_number} approved and issued`, 'primary');
+    showToast(`${updated.po_number} approved and moved to Issued.`);
+  };
+
+  const handleRejectPo = async (poId: string, reason: string) => {
+    const updated = await rejectPoApi(poId, reason);
+    await loadTenantData();
+    pushActivity(`${updated.po_number} rejected`, 'neutral');
+    showToast(`${updated.po_number} rejected.`);
+  };
+
+  const handleRequestChangesPo = async (poId: string, reason: string) => {
+    const updated = await requestChangesPoApi(poId, reason);
+    await loadTenantData();
+    pushActivity(`Changes requested on ${updated.po_number}`, 'neutral');
+    showToast(`Changes requested on ${updated.po_number}.`);
+  };
+
   const handleResolveCompliance = (supplierId: string, newExpiry: string) => {
     const sup = suppliers.find((s) => s.id === supplierId);
     setSuppliers((prev) =>
@@ -783,6 +875,16 @@ function DashboardLayout() {
                 onSetAiDrawerOpen={setAiDrawerOpen}
                 newModalOpen={newPrModalOpen}
                 onSetNewModalOpen={setNewPrModalOpen}
+                onOpenCreateRfq={(pr) => setCreateRfqPrId(pr.id)}
+              />
+            )}
+
+            {activeView === 'rfqs' && (
+              <RFQsView
+                purchaseRequests={purchaseRequests}
+                suppliers={suppliers}
+                onNavigate={handleNavigate}
+                onRefreshTenantData={loadTenantData}
               />
             )}
 
@@ -797,6 +899,14 @@ function DashboardLayout() {
                 error={dataError}
                 onRefresh={loadTenantData}
                 onOpenUploadModal={() => setUploadModalOpen(true)}
+                purchaseRequests={purchaseRequests}
+                suppliers={suppliers}
+                refreshKey={quotationRefreshKey}
+                onPoGenerated={(po) => {
+                  loadTenantData();
+                  showToast(`${po.po_number} generated (Pending Approval).`);
+                  handleNavigate('purchase-orders', po.po_number);
+                }}
               />
             )}
 
@@ -809,6 +919,14 @@ function DashboardLayout() {
                 onApproveRequest={handleApproveRequest}
                 onRequestChanges={handleRequestChanges}
                 onRejectRequest={handleRejectRequest}
+                pendingPoApprovals={pendingPoApprovals}
+                pendingPoLoading={pendingPoLoading}
+                pendingPoError={pendingPoError}
+                eligibleApprovers={eligiblePoApprovers}
+                onRefreshPendingPoApprovals={loadTenantData}
+                onApprovePo={handleApprovePo}
+                onRejectPo={handleRejectPo}
+                onRequestChangesPo={handleRequestChangesPo}
               />
             )}
 
@@ -844,12 +962,29 @@ function DashboardLayout() {
               <PurchaseOrdersView
                 orders={purchaseOrders}
                 highlightedPo={highlightedPo}
-                onUpdatePoStatus={(poNum, status) => {
-                  setPurchaseOrders((prev) =>
-                    prev.map((po) => (po.poNumber === poNum ? { ...po, status } : po))
-                  );
-                  pushActivity(`${poNum} status updated to ${status}`, 'neutral');
-                  showToast(`${poNum} marked as ${status}.`);
+                currentUserId={user?.id || null}
+                currentRole={currentRole || null}
+                eligibleApprovers={eligiblePoApprovers}
+                onRefreshOrders={loadTenantData}
+                onReviewApproval={(po) => handleNavigate('approvals', po.id || po.approvalId || po.poNumber)}
+                onNotify={showToast}
+                onUpdatePoStatus={async (poNum, status) => {
+                  const target = purchaseOrders.find((p) => p.poNumber === poNum);
+                  try {
+                    if (target?.id) {
+                      await apiClient(`/api/purchase-orders/${target.id}/status`, {
+                        method: 'PATCH',
+                        body: { status },
+                      });
+                    }
+                    setPurchaseOrders((prev) =>
+                      prev.map((po) => (po.poNumber === poNum ? { ...po, status } : po))
+                    );
+                    pushActivity(`${poNum} status updated to ${status}`, 'neutral');
+                    showToast(`${poNum} marked as ${status}.`);
+                  } catch (err: any) {
+                    showToast(err?.message || 'Failed to update PO status');
+                  }
                 }}
               />
             )}
@@ -859,6 +994,13 @@ function DashboardLayout() {
                 purchaseRequests={purchaseRequests}
                 purchaseOrders={purchaseOrders}
                 totalSpendYtd={totalSpendYtd}
+              />
+            )}
+
+            {activeView === 'procurement-intelligence' && (
+              <ProcurementIntelligenceView
+                onNavigate={handleNavigate}
+                userRole={currentRole || undefined}
               />
             )}
 
@@ -885,6 +1027,20 @@ function DashboardLayout() {
         onUploadSuccess={() => {
           showToast('Quotation uploaded and analyzed with Gemini AI.');
           loadTenantData();
+          setQuotationRefreshKey((k) => k + 1);
+        }}
+      />
+
+      <CreateRFQModal
+        open={Boolean(createRfqPrId)}
+        onClose={() => setCreateRfqPrId(null)}
+        purchaseRequests={purchaseRequests}
+        initialPurchaseRequestId={createRfqPrId || undefined}
+        suppliers={suppliers}
+        onCreated={(_rfq, msg) => {
+          showToast(msg || 'RFQ created.');
+          loadTenantData();
+          setActiveView('rfqs');
         }}
       />
 
@@ -910,6 +1066,8 @@ export default function App() {
             <Route path="/forgot-password" element={<ForgotPassword />} />
             <Route path="/reset-password" element={<ResetPassword />} />
             <Route path="/auth/callback" element={<AuthCallback />} />
+            <Route path="/supplier/rfq/:token" element={<SupplierRFQPortalPage />} />
+            <Route path="/supplier/po/:token" element={<SupplierPOPortalPage />} />
 
             {/* Organization Onboarding */}
             <Route

@@ -17,7 +17,14 @@ import {
   X,
   RefreshCw,
 } from 'lucide-react';
-import { ApprovalRequest, AppView } from '../types/procurement';
+import {
+  ApprovalRequest,
+  AppView,
+  EligibleApprover,
+  POApprovalHistoryResponse,
+  PendingPOApprovalItem,
+} from '../types/procurement';
+import { POApprovalDashboardPanel } from './POApprovalDashboardPanel';
 
 interface ApprovalDecisionViewProps {
   approvals: ApprovalRequest[];
@@ -27,6 +34,15 @@ interface ApprovalDecisionViewProps {
   onApproveRequest: (approvalId: string, notes: string) => void;
   onRequestChanges: (approvalId: string, comment: string) => void;
   onRejectRequest: (approvalId: string, reason: string) => void;
+  pendingPoApprovals?: PendingPOApprovalItem[];
+  pendingPoLoading?: boolean;
+  pendingPoError?: string | null;
+  eligibleApprovers?: EligibleApprover[];
+  onRefreshPendingPoApprovals?: () => Promise<void> | void;
+  onApprovePo?: (poId: string, comments?: string) => Promise<void>;
+  onRejectPo?: (poId: string, reason: string) => Promise<void>;
+  onRequestChangesPo?: (poId: string, reason: string) => Promise<void>;
+  onLoadPoHistory?: (poId: string) => Promise<POApprovalHistoryResponse>;
 }
 
 export const ApprovalDecisionView: React.FC<ApprovalDecisionViewProps> = ({
@@ -37,13 +53,76 @@ export const ApprovalDecisionView: React.FC<ApprovalDecisionViewProps> = ({
   onApproveRequest,
   onRequestChanges,
   onRejectRequest,
+  pendingPoApprovals = [],
+  pendingPoLoading = false,
+  pendingPoError = null,
+  eligibleApprovers = [],
+  onRefreshPendingPoApprovals,
+  onApprovePo,
+  onRejectPo,
+  onRequestChangesPo,
+  onLoadPoHistory,
 }) => {
+  const matchesSelectedPo = pendingPoApprovals.some(
+    (item) =>
+      item.purchase_order.id === selectedApprovalId || item.approval_id === selectedApprovalId
+  );
+  const [activeTab, setActiveTab] = useState<'po' | 'pr'>(
+    matchesSelectedPo || pendingPoApprovals.length > 0 || approvals.length === 0 ? 'po' : 'pr'
+  );
   const [showQueueList, setShowQueueList] = useState(false);
   const [notes, setNotes] = useState('');
   const [processing, setProcessing] = useState(false);
   const [pdfModalOpen, setPdfModalOpen] = useState(false);
   const [actionDialog, setActionDialog] = useState<'changes' | 'reject' | null>(null);
   const [dialogInput, setDialogInput] = useState('');
+
+  if (activeTab === 'po') {
+    return (
+      <div className="flex flex-col w-full space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+          <div>
+            <h1 className="text-[24px] leading-8 font-semibold text-on-surface tracking-tight">
+              Purchase Order &amp; Approval Decisions
+            </h1>
+            <p className="text-[14px] text-secondary">
+              Authorize Purchase Orders, enforce separation of duties, or request vendor revisions.
+            </p>
+          </div>
+          <div className="inline-flex items-center gap-1 bg-surface-container-low p-1 rounded-xl">
+            <button
+              type="button"
+              onClick={() => setActiveTab('po')}
+              className="px-3 py-1.5 rounded-lg text-[12px] font-semibold bg-surface-container-lowest text-on-surface shadow-xs cursor-pointer"
+            >
+              PO Approvals ({pendingPoApprovals.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('pr')}
+              className="px-3 py-1.5 rounded-lg text-[12px] font-medium text-secondary hover:text-on-surface cursor-pointer"
+            >
+              Requisition Approvals ({approvals.length})
+            </button>
+          </div>
+        </div>
+
+        <POApprovalDashboardPanel
+          pendingItems={pendingPoApprovals}
+          loading={pendingPoLoading}
+          error={pendingPoError}
+          selectedPoId={matchesSelectedPo ? selectedApprovalId : null}
+          eligibleApprovers={eligibleApprovers}
+          onRefresh={onRefreshPendingPoApprovals}
+          onApprovePo={onApprovePo}
+          onRejectPo={onRejectPo}
+          onRequestChangesPo={onRequestChangesPo}
+          onLoadHistory={onLoadPoHistory}
+          onNavigateToPo={(poNumber) => onNavigate('purchase-orders', poNumber)}
+        />
+      </div>
+    );
+  }
 
   const approval =
     approvals.find(
@@ -53,13 +132,31 @@ export const ApprovalDecisionView: React.FC<ApprovalDecisionViewProps> = ({
   if (!approval) {
     return (
       <div className="flex flex-col w-full space-y-6">
-        <div>
-          <h1 className="text-[24px] leading-8 font-semibold text-on-surface tracking-tight">
-            Executive Approval Decision
-          </h1>
-          <p className="text-[14px] text-secondary">
-            Review requisition specifications, recommended bids, and authorize purchase orders.
-          </p>
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+          <div>
+            <h1 className="text-[24px] leading-8 font-semibold text-on-surface tracking-tight">
+              Executive Approval Decision
+            </h1>
+            <p className="text-[14px] text-secondary">
+              Review requisition specifications, recommended bids, and authorize purchase orders.
+            </p>
+          </div>
+          <div className="inline-flex items-center gap-1 bg-surface-container-low p-1 rounded-xl">
+            <button
+              type="button"
+              onClick={() => setActiveTab('po')}
+              className="px-3 py-1.5 rounded-lg text-[12px] font-medium text-secondary hover:text-on-surface cursor-pointer"
+            >
+              PO Approvals ({pendingPoApprovals.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('pr')}
+              className="px-3 py-1.5 rounded-lg text-[12px] font-semibold bg-surface-container-lowest text-on-surface shadow-xs cursor-pointer"
+            >
+              Requisition Approvals ({approvals.length})
+            </button>
+          </div>
         </div>
 
         <div className="bg-surface-container-lowest rounded-2xl border border-outline-variant/30 p-12 text-center max-w-2xl mx-auto shadow-xs">

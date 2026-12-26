@@ -37,11 +37,13 @@ interface HeaderProps {
 const VIEW_BREADCRUMBS: Record<AppView, { group: string; groupView: AppView; label: string }> = {
   overview: { group: 'Workspace', groupView: 'overview', label: 'Overview' },
   'purchase-requests': { group: 'Workspace', groupView: 'overview', label: 'Purchase Requests' },
+  rfqs: { group: 'Workspace', groupView: 'purchase-requests', label: 'RFQs' },
   suppliers: { group: 'Workspace', groupView: 'overview', label: 'Suppliers' },
   quotations: { group: 'Workspace', groupView: 'purchase-requests', label: 'Quotations' },
   'purchase-orders': { group: 'Workspace', groupView: 'overview', label: 'Purchase Orders' },
   approvals: { group: 'Management', groupView: 'approvals', label: 'Approvals' },
   analytics: { group: 'Management', groupView: 'overview', label: 'Analytics' },
+  'procurement-intelligence': { group: 'Management', groupView: 'procurement-intelligence', label: 'Procurement Intelligence' },
   'organization-settings': { group: 'Settings', groupView: 'overview', label: 'Organization Settings' },
 };
 
